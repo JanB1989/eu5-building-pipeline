@@ -12,3 +12,9 @@ wheels/
 # Local run artifacts
 .pytest_cache/
 tmp/
+artifacts/
+reports/
+mod/
+
+# Local machine config can contain absolute mod paths.
+eu5_building_pipeline.local.toml
