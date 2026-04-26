@@ -1,0 +1,26 @@
+[project]
+name = "eu5-building-pipeline"
+version = "0.1.0"
+description = "Generate Europa Universalis 5 building mod files from templates."
+readme = "README.md"
+authors = [
+    { name = "JanB1989", email = "janbiel1989@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "pillow>=12.2.0",
+    "pyyaml>=6.0.3",
+]
+
+[project.scripts]
+eu5-building = "eu5_building_pipeline.cli:main"
+eu5-building-pipeline = "eu5_building_pipeline.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+]
