@@ -154,7 +154,9 @@ icon:
   output_dds: mining_village.dds
   size: 512
   prompt: >
-    A game UI building icon for an early modern mining village: a compact timber
-    settlement at a mine entrance with ore carts, stacked lumber, stone outcrops,
-    and muted earthy metal accents. Isometric three-quarter view, readable at
-    small size, no text, no frame, transparent background.
+    A simple EU5-style 2D painted building icon for an early modern mining village:
+    one large frontal timber mine entrance built into gray rock, with one ore cart
+    and a small wooden hoist as support props. Low element count, bold readable
+    silhouette, chunky shapes, muted earthy colors, no text, no frame. The mine
+    structure should nearly fill the full square canvas for readability at small
+    in-game size.

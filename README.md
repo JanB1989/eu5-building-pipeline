@@ -19,3 +19,5 @@ Generated Paradox `.txt` and localization `.yml` files are written with UTF-8 BO
 ## Icon Flow
 
 Templates point to a 512x512 transparent PNG source icon. The pipeline validates the PNG dimensions and alpha channel, then writes the mod-facing `.dds` icon under `in_game/gfx/interface/icons/buildings`.
+
+Icon prompts should follow [EU5 building icon design guidance](docs/icon_design.md): simple 2D painted style, low element count, mostly frontal composition, strong silhouette, and 85-95% canvas fill so the icon stays readable when downscaled in-game. The package also exposes `build_icon_prompt()` for applying these defaults to future generated assets.

@@ -6,6 +6,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from eu5_building_pipeline.generator import BOM, create_building, render_building_type, render_localization, render_price
+from eu5_building_pipeline.icon_design import CHROMA_KEY, build_icon_prompt
 from eu5_building_pipeline.template import TemplateError, load_template
 
 
@@ -121,3 +122,12 @@ def test_existing_files_are_not_overwritten_without_flag(tmp_path: Path) -> None
 
     assert len(second.skipped) == 4
     assert second.written == []
+
+
+def test_icon_prompt_guidance_emphasizes_small_ui_readability() -> None:
+    prompt = build_icon_prompt("A mining village icon.")
+
+    assert "85-95%" in prompt
+    assert "low" in prompt
+    assert "frontal" in prompt
+    assert CHROMA_KEY in prompt
