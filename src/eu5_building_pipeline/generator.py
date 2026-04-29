@@ -1,139 +1,90 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+import shutil
 
 from PIL import Image
 
-from .template import BuildingTemplate, load_template
-
-BOM = b"\xef\xbb\xbf"
+from .template import BuildingTemplate, IconSpec, load_template
 
 
 @dataclass(frozen=True)
-class PlannedFile:
-    path: Path
+class TextFragment:
     kind: str
+    content: str
 
 
-@dataclass
-class BuildResult:
-    written: list[Path] = field(default_factory=list)
-    skipped: list[Path] = field(default_factory=list)
-    planned: list[PlannedFile] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    dry_run: bool = False
-
-    def summary(self) -> str:
-        lines = ["EU5 building generation complete."]
-        if self.dry_run:
-            lines[0] = "EU5 building dry run complete."
-        if self.planned:
-            lines.append("Planned:")
-            lines.extend(f"  {item.kind}: {item.path}" for item in self.planned)
-        if self.written:
-            lines.append("Written:")
-            lines.extend(f"  {path}" for path in self.written)
-        if self.skipped:
-            lines.append("Skipped:")
-            lines.extend(f"  {path}" for path in self.skipped)
-        if self.warnings:
-            lines.append("Warnings:")
-            lines.extend(f"  {warning}" for warning in self.warnings)
-        return "\n".join(lines)
+@dataclass(frozen=True)
+class BuildingBundle:
+    tag: str
+    key: str
+    texts: tuple[TextFragment, ...]
+    icon: IconSpec | None
 
 
-def create_building(
-    template_path: Path,
-    mod_root: Path,
-    *,
-    dry_run: bool = False,
-    overwrite: bool = False,
-) -> BuildResult:
-    template = load_template(template_path)
-    mod_root = mod_root.resolve()
-    result = BuildResult(dry_run=dry_run)
+def render_template(template_path: Path) -> BuildingBundle:
+    return render_bundle(load_template(template_path))
 
-    outputs = _render_outputs(template, mod_root)
-    for path, content in outputs.items():
-        result.planned.append(PlannedFile(path=path, kind="text"))
-        _write_text_bom(path, content, result, dry_run=dry_run, overwrite=overwrite)
 
-    dds_path = mod_root / "in_game" / "gfx" / "interface" / "icons" / "buildings" / template.icon.output_dds
-    result.planned.append(PlannedFile(path=dds_path, kind="icon"))
-    _write_dds_icon(
-        source_png=template.icon.source_png,
-        dds_path=dds_path,
-        size=template.icon.size,
-        result=result,
-        dry_run=dry_run,
-        overwrite=overwrite,
-    )
-    return result
+def render_bundle(template: BuildingTemplate) -> BuildingBundle:
+    texts = [TextFragment(kind="building", content=render_building_type(template))]
+    if template.prices:
+        texts.append(TextFragment(kind="price", content=render_prices(template)))
+    if template.production_methods:
+        texts.append(TextFragment(kind="production_method", content=render_production_methods(template)))
+    if template.advancements:
+        texts.append(TextFragment(kind="advancement", content=render_advancements(template)))
+    if template.localization:
+        texts.append(TextFragment(kind="localization", content=render_localization(template)))
+    return BuildingBundle(tag=template.tag, key=template.key, texts=tuple(texts), icon=template.icon)
 
 
 def render_building_type(template: BuildingTemplate) -> str:
-    return f"{template.key} = {{\n{template.building_body}\n}}\n"
+    key = template.key if template.mode == "CREATE" else f"{template.mode}:{template.key}"
+    return f"{key} = {{\n{template.building_body}\n}}\n"
 
 
 def render_price(template: BuildingTemplate) -> str:
-    return f"{template.price_key} = {template.price_body}\n"
+    if not template.prices:
+        return ""
+    price = template.prices[0]
+    return f"{price.key} = {price.body}\n"
+
+
+def render_prices(template: BuildingTemplate) -> str:
+    return "\n\n".join(f"{price.key} = {price.body}" for price in template.prices) + "\n"
+
+
+def render_production_methods(template: BuildingTemplate) -> str:
+    return "\n\n".join(
+        f"{method.key} = {{\n{method.body}\n}}" for method in template.production_methods
+    ) + "\n"
+
+
+def render_advancements(template: BuildingTemplate) -> str:
+    return "\n\n".join(f"{advancement.key} = {{\n{advancement.body}\n}}" for advancement in template.advancements) + "\n"
 
 
 def render_localization(template: BuildingTemplate) -> str:
-    lines = ["l_english:"]
+    lines = []
     for key, value in template.localization.items():
         escaped = value.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'  {key}: "{escaped}"')
     return "\n".join(lines) + "\n"
 
 
-def _render_outputs(template: BuildingTemplate, mod_root: Path) -> dict[Path, str]:
-    return {
-        mod_root / "in_game" / "common" / "building_types" / f"{template.key}.txt": render_building_type(template),
-        mod_root / "in_game" / "common" / "prices" / f"{template.price_key}.txt": render_price(template),
-        mod_root / "main_menu" / "localization" / "english" / template.localization_file: render_localization(template),
-    }
-
-
-def _write_text_bom(
-    path: Path,
-    content: str,
-    result: BuildResult,
-    *,
-    dry_run: bool,
-    overwrite: bool,
-) -> None:
-    if path.exists() and not overwrite:
-        result.skipped.append(path)
-        return
-    if dry_run:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8-sig", newline="\n")
-    if not path.read_bytes().startswith(BOM):
-        raise RuntimeError(f"Generated text file is missing UTF-8 BOM: {path}")
-    result.written.append(path)
-
-
-def _write_dds_icon(
+def write_dds_icon(
     source_png: Path,
     dds_path: Path,
-    size: int,
-    result: BuildResult,
     *,
-    dry_run: bool,
-    overwrite: bool,
-) -> None:
+    size: int = 512,
+    overwrite: bool = False,
+) -> bool:
     if dds_path.exists() and not overwrite:
-        result.skipped.append(dds_path)
-        return
+        return False
     if not source_png.exists():
-        message = f"Icon source PNG not found; create it before running without --dry-run: {source_png}"
-        if dry_run:
-            result.warnings.append(message)
-            return
-        raise FileNotFoundError(message)
+        raise FileNotFoundError(f"Icon source PNG not found: {source_png}")
 
     with Image.open(source_png) as image:
         icon = image.convert("RGBA")
@@ -141,11 +92,28 @@ def _write_dds_icon(
             raise ValueError(f"Icon source must be {size}x{size}, got {icon.size}: {source_png}")
         if not _has_transparency(icon):
             raise ValueError(f"Icon source must contain transparency: {source_png}")
-        if dry_run:
-            return
         dds_path.parent.mkdir(parents=True, exist_ok=True)
         icon.save(dds_path, format="DDS")
-    result.written.append(dds_path)
+    return True
+
+
+def write_icon_asset(
+    icon: IconSpec,
+    dds_path: Path,
+    *,
+    overwrite: bool = False,
+) -> bool:
+    if icon.source_dds is not None:
+        if dds_path.exists() and not overwrite:
+            return False
+        if not icon.source_dds.exists():
+            raise FileNotFoundError(f"Icon source DDS not found: {icon.source_dds}")
+        dds_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icon.source_dds, dds_path)
+        return True
+    if icon.source_png is None:
+        raise ValueError("Icon has neither source_dds nor source_png.")
+    return write_dds_icon(icon.source_png, dds_path, size=icon.size, overwrite=overwrite)
 
 
 def _has_transparency(image: Image.Image) -> bool:

@@ -5,14 +5,36 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from eu5_building_pipeline.generator import BOM, create_building, render_building_type, render_localization, render_price
+from eu5_building_pipeline.cli import main
+from eu5_building_pipeline.generator import render_advancements, render_template, write_dds_icon, write_icon_asset
 from eu5_building_pipeline.icon_design import CHROMA_KEY, build_icon_prompt
 from eu5_building_pipeline.template import TemplateError, load_template
 
 
-def write_template(path: Path, icon_path: Path, localization_file: str = "test_building_l_english.yml") -> None:
+def write_template(
+    path: Path,
+    icon_path: Path,
+    *,
+    tag: str = "test",
+    include_advancements: bool = True,
+) -> None:
+    advancements = (
+        """
+advancements:
+  - key: pp_test_building_advance
+    body: |
+      age = age_2_renaissance
+      unlock_production_method = pp_test_building_method
+      requires = renaissance_advance
+      ai_weight = { add = 50 }
+"""
+        if include_advancements
+        else ""
+    )
     path.write_text(
         f"""
+tag: {tag}
+
 building:
   key: test_building
   body: |
@@ -21,8 +43,8 @@ building:
 price:
   key: pp_test_building_price
   body: "{{gold = 25}}"
+{advancements}
 localization:
-  file: {localization_file}
   entries:
     test_building: Test Building
     test_building_desc: A quoted test building.
@@ -43,85 +65,171 @@ def create_transparent_png(path: Path, size: tuple[int, int] = (512, 512)) -> No
     image.save(path)
 
 
-def test_load_template_and_renderers(tmp_path: Path) -> None:
+def test_load_template_and_render_logical_bundle(tmp_path: Path) -> None:
     icon_path = tmp_path / "icon.png"
-    template_path = tmp_path / "building.yml"
+    template_path = tmp_path / "test_building.yml"
     create_transparent_png(icon_path)
     write_template(template_path, icon_path)
 
     template = load_template(template_path)
+    bundle = render_template(template_path)
 
+    assert template.tag == "test"
     assert template.key == "test_building"
     assert template.icon.size == 512
-    assert render_building_type(template).startswith("test_building = {")
-    assert "pp_test_building_price = {gold = 25}" in render_price(template)
-    assert 'test_building_desc: "A quoted test building."' in render_localization(template)
+    assert len(template.advancements) == 1
+    assert bundle.tag == "test"
+    assert bundle.key == "test_building"
+    assert {text.kind for text in bundle.texts} == {"building", "price", "advancement", "localization"}
+    assert any("test_building = {" in text.content for text in bundle.texts)
+    assert any("pp_test_building_price = {gold = 25}" in text.content for text in bundle.texts)
+    assert any('test_building_desc: "A quoted test building."' in text.content for text in bundle.texts)
+    assert "pp_test_building_advance = {" in render_advancements(template)
 
 
-def test_localization_file_suffix_is_required(tmp_path: Path) -> None:
+def test_template_without_advancements_omits_advancement_fragment(tmp_path: Path) -> None:
     icon_path = tmp_path / "icon.png"
-    template_path = tmp_path / "building.yml"
+    template_path = tmp_path / "test_building.yml"
     create_transparent_png(icon_path)
-    write_template(template_path, icon_path, localization_file="test_building.yml")
+    write_template(template_path, icon_path, include_advancements=False)
 
-    with pytest.raises(TemplateError, match="_l_english"):
+    bundle = render_template(template_path)
+
+    assert {text.kind for text in bundle.texts} == {"building", "price", "localization"}
+
+
+def test_v2_template_renders_modes_prices_global_methods_and_dds_icon(tmp_path: Path) -> None:
+    source_dds = tmp_path / "cookery.dds"
+    source_dds.write_bytes(b"dds")
+    template_path = tmp_path / "cookery.yml"
+    template_path.write_text(
+        f"""
+version: 2
+tag: cookery
+
+building:
+  key: cookery
+  mode: REPLACE
+  production_method_slots:
+    - name: Prepared Victuals
+      methods: [pp_cookery_khichdi]
+  body: |
+    is_foreign = no
+    unique_production_methods = {{
+      pp_cookery_khichdi = {{
+        rice = 1.0
+        produced = victuals
+        output = 1.0
+        category = building_maintenance
+      }}
+    }}
+prices:
+  - key: pp_cookery_price
+    body: "{{gold = 75}}"
+production_methods:
+  - key: pp_global_method
+    body: |
+      victuals = 1.0
+      category = building_maintenance
+advancements:
+  - key: pp_cookery_advance
+    body: |
+      age = age_6_revolutions
+      unlock_production_method = pp_cookery_khichdi
+localization:
+  entries:
+    cookery: Cookery
+icon:
+  source_dds: {source_dds.as_posix()}
+  output_dds: cookery.dds
+  size: 512
+""".strip(),
+        encoding="utf-8",
+    )
+
+    template = load_template(template_path)
+    bundle = render_template(template_path)
+    target_dds = tmp_path / "out.dds"
+
+    assert template.version == 2
+    assert template.mode == "REPLACE"
+    assert template.production_method_slots[0].methods == ("pp_cookery_khichdi",)
+    assert {text.kind for text in bundle.texts} == {
+        "building",
+        "price",
+        "production_method",
+        "advancement",
+        "localization",
+    }
+    assert any("REPLACE:cookery = {" in text.content for text in bundle.texts)
+    assert any("pp_global_method = {" in text.content for text in bundle.texts)
+    assert bundle.icon is not None
+    assert write_icon_asset(bundle.icon, target_dds) is True
+    assert target_dds.read_bytes() == b"dds"
+
+
+def test_tag_is_required(tmp_path: Path) -> None:
+    icon_path = tmp_path / "icon.png"
+    template_path = tmp_path / "test_building.yml"
+    create_transparent_png(icon_path)
+    write_template(template_path, icon_path)
+    template_path.write_text(template_path.read_text(encoding="utf-8").replace("tag: test\n\n", ""), encoding="utf-8")
+
+    with pytest.raises(TemplateError, match="template.tag"):
         load_template(template_path)
 
 
-def test_create_building_writes_bom_text_and_dds(tmp_path: Path) -> None:
+def test_tag_must_be_safe_filename_token(tmp_path: Path) -> None:
     icon_path = tmp_path / "icon.png"
-    template_path = tmp_path / "building.yml"
-    mod_root = tmp_path / "mod"
+    template_path = tmp_path / "bad_building.yml"
     create_transparent_png(icon_path)
-    write_template(template_path, icon_path)
+    write_template(template_path, icon_path, tag="Bad-Tag")
 
-    result = create_building(template_path, mod_root)
+    with pytest.raises(TemplateError, match="lowercase"):
+        load_template(template_path)
 
-    building_path = mod_root / "in_game" / "common" / "building_types" / "test_building.txt"
-    price_path = mod_root / "in_game" / "common" / "prices" / "pp_test_building_price.txt"
-    loc_path = mod_root / "main_menu" / "localization" / "english" / "test_building_l_english.yml"
-    dds_path = mod_root / "in_game" / "gfx" / "interface" / "icons" / "buildings" / "test_building.dds"
 
-    assert building_path in result.written
-    assert price_path in result.written
-    assert loc_path in result.written
-    assert dds_path in result.written
-    assert building_path.read_bytes().startswith(BOM)
-    assert price_path.read_bytes().startswith(BOM)
-    assert loc_path.read_bytes().startswith(BOM)
+def test_template_filename_must_start_with_tag(tmp_path: Path) -> None:
+    icon_path = tmp_path / "icon.png"
+    template_path = tmp_path / "wrong_building.yml"
+    create_transparent_png(icon_path)
+    write_template(template_path, icon_path, tag="test")
+
+    with pytest.raises(TemplateError, match="filename"):
+        load_template(template_path)
+
+
+def test_write_dds_icon_preserves_existing_output_without_overwrite(tmp_path: Path) -> None:
+    icon_path = tmp_path / "icon.png"
+    dds_path = tmp_path / "icon.dds"
+    create_transparent_png(icon_path)
+
+    assert write_dds_icon(icon_path, dds_path) is True
+    first = dds_path.read_bytes()
+    assert write_dds_icon(icon_path, dds_path) is False
+    assert dds_path.read_bytes() == first
+    assert write_dds_icon(icon_path, dds_path, overwrite=True) is True
 
     with Image.open(dds_path) as dds:
         assert dds.size == (512, 512)
         assert dds.mode == "RGBA"
 
 
-def test_dry_run_does_not_write_and_warns_for_missing_icon(tmp_path: Path) -> None:
-    icon_path = tmp_path / "missing.png"
-    template_path = tmp_path / "building.yml"
-    mod_root = tmp_path / "mod"
-    write_template(template_path, icon_path)
-
-    result = create_building(template_path, mod_root, dry_run=True)
-
-    assert result.dry_run is True
-    assert len(result.planned) == 4
-    assert result.written == []
-    assert not mod_root.exists()
-    assert any("Icon source PNG not found" in warning for warning in result.warnings)
-
-
-def test_existing_files_are_not_overwritten_without_flag(tmp_path: Path) -> None:
+def test_cli_validate_and_preview_are_targetless(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     icon_path = tmp_path / "icon.png"
-    template_path = tmp_path / "building.yml"
-    mod_root = tmp_path / "mod"
+    template_path = tmp_path / "test_building.yml"
     create_transparent_png(icon_path)
     write_template(template_path, icon_path)
 
-    create_building(template_path, mod_root)
-    second = create_building(template_path, mod_root)
+    main(["validate", "--template", str(template_path)])
+    assert "valid template: test_building (tag: test)" in capsys.readouterr().out
 
-    assert len(second.skipped) == 4
-    assert second.written == []
+    main(["preview", "--template", str(template_path)])
+    output = capsys.readouterr().out
+    assert "building bundle: test_building (tag: test)" in output
+    assert "--- building ---" in output
+    assert "--- icon ---" in output
+    assert "mod" not in output.lower()
 
 
 def test_icon_prompt_guidance_emphasizes_small_ui_readability() -> None:

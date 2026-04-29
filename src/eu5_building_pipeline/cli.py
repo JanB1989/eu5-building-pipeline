@@ -3,32 +3,43 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .generator import create_building
+from .generator import render_template
+from .template import load_template
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eu5-building",
-        description="Generate Europa Universalis 5 building mod files from a YAML template.",
+        description="Validate and preview reusable Europa Universalis 5 building templates.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    create = subparsers.add_parser("create", help="Create building files in a target EU5 mod.")
-    create.add_argument("--template", required=True, type=Path, help="Path to the building YAML template.")
-    create.add_argument("--mod", required=True, type=Path, help="Path to the EU5 mod root.")
-    create.add_argument("--dry-run", action="store_true", help="Report writes without changing files.")
-    create.add_argument("--overwrite", action="store_true", help="Replace existing generated files.")
+    validate = subparsers.add_parser("validate", help="Validate a building YAML template.")
+    validate.add_argument("--template", required=True, type=Path, help="Path to the building YAML template.")
+
+    preview = subparsers.add_parser("preview", help="Preview logical outputs from a building YAML template.")
+    preview.add_argument("--template", required=True, type=Path, help="Path to the building YAML template.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
 
-    if args.command == "create":
-        result = create_building(
-            template_path=args.template,
-            mod_root=args.mod,
-            dry_run=args.dry_run,
-            overwrite=args.overwrite,
-        )
-        print(result.summary())
+    if args.command == "validate":
+        template = load_template(args.template)
+        print(f"valid template: {template.key} (tag: {template.tag})")
+        return
+
+    if args.command == "preview":
+        bundle = render_template(args.template)
+        print(f"building bundle: {bundle.key} (tag: {bundle.tag})")
+        for text in bundle.texts:
+            print(f"\n--- {text.kind} ---")
+            print(text.content.rstrip())
+        if bundle.icon is not None:
+            print(f"\n--- icon ---")
+            if bundle.icon.source_png is not None:
+                print(f"source_png: {bundle.icon.source_png}")
+            if bundle.icon.source_dds is not None:
+                print(f"source_dds: {bundle.icon.source_dds}")
+            print(f"output_dds: {bundle.icon.output_dds}")
