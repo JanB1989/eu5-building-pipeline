@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from .evaluation import evaluate_template_file, evaluation_to_json, format_evaluation
 from .generator import render_template
 from .template import load_template
 
@@ -19,6 +20,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     preview = subparsers.add_parser("preview", help="Preview logical outputs from a building YAML template.")
     preview.add_argument("--template", required=True, type=Path, help="Path to the building YAML template.")
+
+    evaluate = subparsers.add_parser("evaluate", help="Evaluate production economics for a building YAML template.")
+    evaluate.add_argument("--template", required=True, type=Path, help="Path to the building YAML template.")
+    evaluate.add_argument("--load-order", type=Path, help="Path to the parser load-order TOML.")
+    evaluate.add_argument("--profile", default="constructor", help="Parser profile to load.")
+    evaluate.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
 
 
@@ -43,3 +50,22 @@ def main(argv: list[str] | None = None) -> None:
             if bundle.icon.source_dds is not None:
                 print(f"source_dds: {bundle.icon.source_dds}")
             print(f"output_dds: {bundle.icon.output_dds}")
+        return
+
+    if args.command == "evaluate":
+        from eu5gameparser.domain.goods import load_goods_data
+
+        kwargs = {"profile": args.profile}
+        if args.load_order is not None:
+            kwargs["load_order_path"] = args.load_order
+        goods_data = load_goods_data(**kwargs)
+        price_by_good = {
+            row["name"]: row["default_market_price"]
+            for row in goods_data.goods.to_dicts()
+            if row["default_market_price"] is not None
+        }
+        evaluation = evaluate_template_file(
+            args.template,
+            price_by_good=price_by_good,
+        )
+        print(evaluation_to_json(evaluation) if args.format == "json" else format_evaluation(evaluation))

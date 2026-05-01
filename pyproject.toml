@@ -8,7 +8,9 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "eu5gameparser",
     "pillow>=12.2.0",
+    "polars>=1.36.1",
     "pyyaml>=6.0.3",
 ]
 
@@ -24,3 +26,6 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.0.3",
 ]
+
+[tool.uv.sources]
+eu5gameparser = { path = "../eu5-game-parser", editable = true }
