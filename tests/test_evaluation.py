@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eu5_building_pipeline.evaluation import evaluate_template_file, format_evaluation
+from eu5_building_pipeline.evaluation import (
+    evaluate_template_file,
+    format_evaluation,
+    format_good_evaluation,
+    good_evaluation_to_dict,
+)
 
 
 def _write_blueprint(path: Path, body: str) -> None:
@@ -31,6 +36,8 @@ building:
 evaluation:
   defaults:
     production_efficiency: 1.25
+  allow_rules:
+    profit_percent: legacy fixture uses intentionally high margin
   bands:
     input_gold: {min: 1.0, max: 1.0}
     output_gold: {min: 5.0, max: 5.0}
@@ -42,13 +49,18 @@ evaluation:
     evaluation = evaluate_template_file(
         blueprint,
         price_by_good={"coal": 2.0, "lumber": 1.0},
+        global_unlock_age_by_method={"pp_char_coal_maintenance": "age_2_renaissance"},
     )
 
     method = evaluation.methods[0]
+    assert method.global_unlock_age == "age_2_renaissance"
     assert method.input_gold == 1.0
     assert method.output_gold == 5.0
     assert method.profit_gold == 4.0
     assert method.profit_percent == 4.0
+    assert method.allowed_violations == (
+        "profit_percent=4 above max 0.3 (allowed profit_percent: legacy fixture uses intentionally high margin)",
+    )
     assert method.violations == ()
 
 
@@ -115,6 +127,7 @@ building:
     evaluation = evaluate_template_file(
         blueprint,
         price_by_good={"tools": 3.0, "iron": 2.0, "coal": 1.0},
+        raw_material_goods={"iron", "coal"},
     )
 
     output_method = evaluation.methods[0]
@@ -143,6 +156,8 @@ building:
       }
     }
 evaluation:
+  allow_rules:
+    profit_percent: fixture isolates legacy band behavior
   bands:
     profit_gold: {min: 5.0}
 """,
@@ -151,10 +166,16 @@ evaluation:
     evaluation = evaluate_template_file(
         blueprint,
         price_by_good={"tools": 3.0, "iron": 2.0},
+        raw_material_goods={"iron"},
     )
 
     assert evaluation.violations == ("pp_test_method: profit_gold=1.15 below min 5",)
-    assert "warning pp_test_method: profit_gold=1.15 below min 5" in format_evaluation(evaluation)
+    output = format_evaluation(evaluation)
+    assert "warning pp_test_method" not in output
+    assert "profit-low" in output
+    assert "margin+" in output
+    assert "!profit-low" not in output
+    assert "!margin+" not in output
 
 
 def test_missing_prices_warn_but_zero_input_cost_does_not(tmp_path: Path) -> None:
@@ -210,12 +231,141 @@ building:
     evaluation = evaluate_template_file(
         blueprint,
         price_by_good={"tools": 3.0, "iron": 2.0},
+        raw_material_goods={"iron"},
     )
 
     output = format_evaluation(evaluation)
 
-    assert "method          input  output  profit  margin  prod_eff" in output
-    assert "pp_test_method  2      3.15    1.15    58%     1.05" in output
+    assert "Columns:" in output
+    assert "  input, output, profit: monthly gold values at parser base prices." in output
+    assert "  rules: unallowed rule failures that need fixing; ok means no hard failures." in output
+    assert "  exceptions: rule breaches allowed by blueprint-local exceptions; - means none used." in output
+    assert "Rules:" in output
+    assert "  profit margin: margin low/high when outside -30% to 30%." in output
+    assert "method          age  input  output  profit  margin  eff" in output
+    assert "amort_mo" in output
+    assert "exceptions" in output
+    assert " roi " not in output
+    assert "pp_test_method  -    2      3.15    1.15    58%     1.05" in output
+    assert "margin+" in output
+    assert "!margin+" not in output
+    assert "margin+  -" in output
+    assert output.splitlines()[-1].strip().startswith("pp_test_method")
+
+
+def test_format_good_evaluation_outputs_one_shared_table(tmp_path: Path) -> None:
+    first = tmp_path / "first_building.yml"
+    second = tmp_path / "second_building.yml"
+    _write_blueprint(
+        first,
+        """
+version: 2
+tag: first
+building:
+  key: first_building
+  body: |
+    unique_production_methods = {
+      pp_first_coal = {
+        produced = coal
+        output = 1
+        lumber = 1
+      }
+    }
+""",
+    )
+    _write_blueprint(
+        second,
+        """
+version: 2
+tag: second
+building:
+  key: second_building
+  body: |
+    unique_production_methods = {
+      pp_second_coal = {
+        produced = coal
+        output = 2
+        iron = 1
+      }
+    }
+""",
+    )
+    evaluations = (
+        evaluate_template_file(first, price_by_good={"coal": 2.0, "lumber": 1.0}),
+        evaluate_template_file(second, price_by_good={"coal": 2.0, "iron": 2.0}, raw_material_goods={"iron"}),
+    )
+
+    output = format_good_evaluation("coal", evaluations)
+
+    assert output.count("Columns:") == 1
+    assert output.count("Rules:") == 1
+    assert "coal production methods" in output
+    assert "building         tag     method" in output
+    assert "first_building   first   pp_first_coal" in output
+    assert "second_building  second  pp_second_coal" in output
+
+
+def test_good_evaluation_json_flattens_methods_with_context(tmp_path: Path) -> None:
+    blueprint = tmp_path / "coal_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: coal
+building:
+  key: coal_building
+  body: |
+    unique_production_methods = {
+      pp_coal = {
+        produced = coal
+        output = 1
+      }
+      pp_tools = {
+        produced = tools
+        output = 1
+      }
+    }
+""",
+    )
+    evaluation = evaluate_template_file(blueprint, price_by_good={"coal": 2.0})
+
+    data = good_evaluation_to_dict("coal", (evaluation,))
+
+    assert data["good"] == "coal"
+    assert data["warnings"] == []
+    assert [method["name"] for method in data["methods"]] == ["pp_coal"]
+    assert data["methods"][0]["building"] == "coal_building"
+    assert data["methods"][0]["tag"] == "coal"
+
+
+def test_evaluation_json_includes_global_unlock_age(tmp_path: Path) -> None:
+    from eu5_building_pipeline.evaluation import evaluation_to_dict
+
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 1
+      }
+    }
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0},
+        global_unlock_age_by_method={"pp_test_method": "age_3_discovery"},
+    )
+
+    assert evaluation_to_dict(evaluation)["methods"][0]["global_unlock_age"] == "age_3_discovery"
 
 
 def test_top_level_production_methods_are_evaluated(tmp_path: Path) -> None:
@@ -241,8 +391,325 @@ production_methods:
     evaluation = evaluate_template_file(
         blueprint,
         price_by_good={"victuals": 2.0, "grain": 1.0},
+        raw_material_goods={"grain"},
     )
 
     assert [method.name for method in evaluation.methods] == ["pp_global_method"]
     assert evaluation.methods[0].production_efficiency == 1.05
     assert evaluation.methods[0].profit_gold == 1.6
+
+
+def test_default_efficiency_counts_only_raw_material_inputs(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 2
+        iron = 1
+        lumber = 1
+      }
+    }
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0, "iron": 2.0, "lumber": 1.0},
+        raw_material_goods={"iron"},
+    )
+
+    assert evaluation.methods[0].raw_material_input_count == 1
+    assert evaluation.methods[0].production_efficiency == 1.05
+
+
+def test_no_input_methods_are_checked_against_employment_scaled_output(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    employment_size = 2
+    unique_production_methods = {
+      pp_test_method = {
+        produced = grain
+        output = 1
+      }
+    }
+""",
+    )
+
+    evaluation = evaluate_template_file(blueprint, price_by_good={"grain": 1.0})
+
+    method = evaluation.methods[0]
+    assert method.employment_size == 2
+    assert method.base_output_per_1k == 0.5
+    assert method.allowed_violations == ()
+    assert method.violations == ("base_output_per_1k=0.5 above max 0.15",)
+
+
+def test_input_methods_report_age_scaled_throughput_and_amortization_months(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    pop_type = laborers
+    employment_size = test_employment
+    price = pp_test_price
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 2.5
+        iron = 2
+      }
+    }
+prices:
+  - key: pp_test_price
+    body: |
+      { gold = 60 }
+evaluation:
+  allow_rules:
+    profit_percent: fixture isolates throughput and amortization
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0, "iron": 3.0},
+        raw_material_goods={"iron"},
+        global_unlock_age_by_method={"pp_test_method": "age_3_discovery"},
+        global_config={
+            "employment_size_constants": {"test_employment": 2},
+            "amortization_months_max": 5,
+        },
+    )
+
+    method = evaluation.methods[0]
+    assert method.employment_size == 2
+    assert method.building_cost_gold == 60
+    assert method.input_gold_per_1k == 3
+    assert method.output_gold_per_1k == 3.9375
+    assert method.amortization_months == 32
+    assert method.roi_cycles == 32
+    assert "amortization_months=32 above max 5" in method.violations
+    output = format_evaluation(evaluation)
+    assert "amort_mo" in output
+    assert "amort-high" in output
+    assert "!amort-high" not in output
+    assert "roi-high" not in output
+
+
+def test_legacy_roi_cycles_config_alias_maps_to_amortization_months(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    price = pp_test_price
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 2
+      }
+    }
+prices:
+  - key: pp_test_price
+    body: |
+      { gold = 60 }
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0},
+        global_config={"roi_cycles_max": 5},
+    )
+
+    method = evaluation.methods[0]
+    assert method.amortization_months == 10
+    assert "amortization_months=10 above max 5" in method.violations
+
+
+def test_amortization_months_min_reports_fast_payback(tmp_path: Path) -> None:
+    from eu5_building_pipeline.evaluation import evaluation_to_dict
+
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    price = pp_test_price
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 2
+      }
+    }
+prices:
+  - key: pp_test_price
+    body: |
+      { gold = 60 }
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0},
+        global_config={"amortization_months_min": 20, "amortization_months_max": 80},
+    )
+
+    method = evaluation.methods[0]
+    assert method.amortization_months == 10
+    assert method.violations == ("amortization_months=10 below min 20",)
+    output = format_evaluation(evaluation)
+    assert "amortization: amortization low/high when payback is outside 20 to 80 months." in output
+    assert "amort-low" in output
+    assert "!amort-low" not in output
+    data = evaluation_to_dict(evaluation)
+    assert data["methods"][0]["amortization_months"] == 10
+    assert data["methods"][0]["rule_diagnostics"][0]["code"] == "amort-low"
+
+
+def test_unresolved_symbolic_employment_warns_without_crashing(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    employment_size = missing_employment
+    unique_production_methods = {
+      pp_test_method = {
+        produced = grain
+        output = 1
+      }
+    }
+""",
+    )
+
+    evaluation = evaluate_template_file(blueprint, price_by_good={"grain": 1.0})
+
+    method = evaluation.methods[0]
+    assert method.employment_size is None
+    assert method.base_output_per_1k is None
+    assert method.input_gold_per_1k is None
+    assert method.output_gold_per_1k is None
+    assert method.warnings == ("unresolved employment_size symbol: missing_employment.",)
+    assert "pp_test_method: unresolved employment_size symbol: missing_employment." in evaluation.warnings
+    assert "employment?" in format_evaluation(evaluation)
+
+
+def test_method_allow_rules_suppress_specific_violations(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 1
+        iron = 1
+      }
+    }
+evaluation:
+  production_methods:
+    pp_test_method:
+      allow_rules:
+        profit_percent: intentional test exception
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0, "iron": 2.0},
+        raw_material_goods={"iron"},
+    )
+
+    assert evaluation.methods[0].violations == ()
+    assert evaluation.methods[0].allowed_violations == (
+        "profit_percent=0.575 above max 0.3 (allowed profit_percent: intentional test exception)",
+    )
+
+
+def test_allowed_violations_are_reported_in_text_and_json(tmp_path: Path) -> None:
+    from eu5_building_pipeline.evaluation import evaluation_to_dict
+
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    unique_production_methods = {
+      pp_test_method = {
+        produced = tools
+        output = 1
+        iron = 1
+      }
+    }
+evaluation:
+  allow_rules:
+    profit_percent: visible tuning exception
+""",
+    )
+
+    evaluation = evaluate_template_file(
+        blueprint,
+        price_by_good={"tools": 3.0, "iron": 2.0},
+        raw_material_goods={"iron"},
+    )
+
+    assert evaluation.violations == ()
+    assert evaluation.allowed_violations == (
+        "pp_test_method: profit_percent=0.575 above max 0.3 (allowed profit_percent: visible tuning exception)",
+    )
+    output = format_evaluation(evaluation)
+    assert "allowed pp_test_method" not in output
+    assert "margin+" in output
+    assert "!margin+" not in output
+    assert "rules" in output
+    assert "exceptions" in output
+    assert "ok     margin+" in output
+    assert output.splitlines()[-1].strip().startswith("pp_test_method")
+    data = evaluation_to_dict(evaluation)
+    assert data["allowed_violations"] == list(evaluation.allowed_violations)
+    assert data["methods"][0]["allowed_violations"] == list(evaluation.methods[0].allowed_violations)
+    assert data["methods"][0]["rule_diagnostics"][0]["code"] == "margin+"
+    assert data["methods"][0]["rule_diagnostics"][0]["allowed"] is True
+    assert "amortization_months" in data["methods"][0]
+    assert "roi_cycles" in data["methods"][0]

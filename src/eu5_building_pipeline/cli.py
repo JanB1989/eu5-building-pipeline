@@ -53,19 +53,52 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == "evaluate":
+        from eu5gameparser.domain.advancements import load_advancement_data
         from eu5gameparser.domain.goods import load_goods_data
+        from eu5gameparser.domain.availability import AGE_INDEX
 
         kwargs = {"profile": args.profile}
         if args.load_order is not None:
             kwargs["load_order_path"] = args.load_order
         goods_data = load_goods_data(**kwargs)
+        advancement_data = load_advancement_data(**kwargs)
         price_by_good = {
             row["name"]: row["default_market_price"]
             for row in goods_data.goods.to_dicts()
             if row["default_market_price"] is not None
         }
+        goods_rows = goods_data.goods.to_dicts()
+        advancement_rows = advancement_data.advancements.to_dicts()
+        global_unlock_age_by_method = _global_unlock_age_by_field(
+            advancement_rows,
+            AGE_INDEX,
+            "unlock_production_method",
+        )
+        global_unlock_age_by_building = _global_unlock_age_by_field(
+            advancement_data.advancements.to_dicts(),
+            AGE_INDEX,
+            "unlock_building",
+        )
         evaluation = evaluate_template_file(
             args.template,
             price_by_good=price_by_good,
+            raw_material_goods={str(row["name"]) for row in goods_rows if row.get("category") == "raw_material"},
+            global_unlock_age_by_method=global_unlock_age_by_method,
+            global_unlock_age_by_building=global_unlock_age_by_building,
         )
         print(evaluation_to_json(evaluation) if args.format == "json" else format_evaluation(evaluation))
+
+
+def _global_unlock_age_by_field(rows: list[dict], age_order: dict[str, int], field: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for row in rows:
+        if row.get("has_potential"):
+            continue
+        age = row.get("age")
+        if age is None:
+            continue
+        for unlocked in row.get(field) or []:
+            current = result.get(unlocked)
+            if current is None or age_order.get(age, 10_000) < age_order.get(current, 10_000):
+                result[unlocked] = age
+    return result
