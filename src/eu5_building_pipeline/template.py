@@ -49,6 +49,7 @@ class ProductionMethodSlotSpec:
 class BuildingTemplate:
     version: int
     tag: str
+    output_tag: str
     key: str
     mode: str
     building_body: str
@@ -74,6 +75,12 @@ def load_template(path: Path) -> BuildingTemplate:
     tag = _string(raw, "tag", "template")
     if not SAFE_TAG.fullmatch(tag):
         raise TemplateError("template.tag must contain only lowercase letters, numbers, and underscores.")
+    raw_output_tag = raw.get("output_tag", tag)
+    if not isinstance(raw_output_tag, str) or not raw_output_tag.strip():
+        raise TemplateError("template.output_tag must be a non-empty string.")
+    output_tag = raw_output_tag
+    if not SAFE_TAG.fullmatch(output_tag):
+        raise TemplateError("template.output_tag must contain only lowercase letters, numbers, and underscores.")
     if not path.stem.startswith(tag):
         raise TemplateError(f"Template filename must start with its tag '{tag}'.")
 
@@ -111,6 +118,7 @@ def load_template(path: Path) -> BuildingTemplate:
     return BuildingTemplate(
         version=version,
         tag=tag,
+        output_tag=output_tag,
         key=key,
         mode=mode,
         building_body=building_body.rstrip(),

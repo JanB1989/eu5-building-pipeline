@@ -16,8 +16,10 @@ def write_template(
     icon_path: Path,
     *,
     tag: str = "test",
+    output_tag: str | None = None,
     include_advancements: bool = True,
 ) -> None:
+    output_tag_line = f"output_tag: {output_tag}\n" if output_tag is not None else ""
     advancements = (
         """
 advancements:
@@ -34,6 +36,7 @@ advancements:
     path.write_text(
         f"""
 tag: {tag}
+{output_tag_line}
 
 building:
   key: test_building
@@ -75,16 +78,34 @@ def test_load_template_and_render_logical_bundle(tmp_path: Path) -> None:
     bundle = render_template(template_path)
 
     assert template.tag == "test"
+    assert template.output_tag == "test"
     assert template.key == "test_building"
     assert template.icon.size == 512
     assert len(template.advancements) == 1
     assert bundle.tag == "test"
+    assert bundle.output_tag == "test"
     assert bundle.key == "test_building"
     assert {text.kind for text in bundle.texts} == {"building", "price", "advancement", "localization"}
     assert any("test_building = {" in text.content for text in bundle.texts)
     assert any("pp_test_building_price = {gold = 25}" in text.content for text in bundle.texts)
     assert any('test_building_desc: "A quoted test building."' in text.content for text in bundle.texts)
     assert "pp_test_building_advance = {" in render_advancements(template)
+
+
+def test_output_tag_overrides_render_output_tag_without_changing_building_tag(tmp_path: Path) -> None:
+    icon_path = tmp_path / "icon.png"
+    template_path = tmp_path / "test_building.yml"
+    create_transparent_png(icon_path)
+    write_template(template_path, icon_path, output_tag="test_after_dependency")
+
+    template = load_template(template_path)
+    bundle = render_template(template_path)
+
+    assert template.tag == "test"
+    assert template.output_tag == "test_after_dependency"
+    assert bundle.tag == "test"
+    assert bundle.output_tag == "test_after_dependency"
+    assert bundle.key == "test_building"
 
 
 def test_template_without_advancements_omits_advancement_fragment(tmp_path: Path) -> None:
@@ -186,6 +207,16 @@ def test_tag_must_be_safe_filename_token(tmp_path: Path) -> None:
     write_template(template_path, icon_path, tag="Bad-Tag")
 
     with pytest.raises(TemplateError, match="lowercase"):
+        load_template(template_path)
+
+
+def test_output_tag_must_be_safe_filename_token(tmp_path: Path) -> None:
+    icon_path = tmp_path / "icon.png"
+    template_path = tmp_path / "test_building.yml"
+    create_transparent_png(icon_path)
+    write_template(template_path, icon_path, output_tag="Bad-Tag")
+
+    with pytest.raises(TemplateError, match="template.output_tag"):
         load_template(template_path)
 
 

@@ -18,6 +18,7 @@ class TextFragment:
 @dataclass(frozen=True)
 class BuildingBundle:
     tag: str
+    output_tag: str
     key: str
     texts: tuple[TextFragment, ...]
     icon: IconSpec | None
@@ -37,7 +38,13 @@ def render_bundle(template: BuildingTemplate) -> BuildingBundle:
         texts.append(TextFragment(kind="advancement", content=render_advancements(template)))
     if template.localization:
         texts.append(TextFragment(kind="localization", content=render_localization(template)))
-    return BuildingBundle(tag=template.tag, key=template.key, texts=tuple(texts), icon=template.icon)
+    return BuildingBundle(
+        tag=template.tag,
+        output_tag=template.output_tag,
+        key=template.key,
+        texts=tuple(texts),
+        icon=template.icon,
+    )
 
 
 def render_building_type(template: BuildingTemplate) -> str:
