@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 import polars as pl
@@ -99,10 +99,15 @@ class GlobalEvaluationConfig:
     amortization_months_max: float | None = None
     employment_size_constants: dict[str, float] = field(default_factory=dict)
     modifier_categories: dict[str, CategoryModifierEvaluationConfig] = field(default_factory=dict)
+    # goods a base (input-free) method may pay and still be evaluated as a base method (e.g. a token labour cost)
+    base_method_input_goods: tuple[str, ...] = ()
 
     @property
     def roi_cycles_max(self) -> float | None:
         return self.amortization_months_max
+
+    def is_base_method(self, inputs: Iterable[GoodsAmount]) -> bool:
+        return all(item.goods in self.base_method_input_goods for item in inputs)
 
 
 @dataclass(frozen=True)
@@ -548,6 +553,9 @@ def global_evaluation_config_from_raw(raw: Any) -> GlobalEvaluationConfig:
         ),
         employment_size_constants=constants,
         modifier_categories=modifier_categories,
+        base_method_input_goods=_modifier_names_from_raw(
+            raw.get("base_method_input_goods", []), "blueprint_evaluation.base_method_input_goods"
+        ),
     )
 
 
@@ -695,7 +703,7 @@ def evaluate_method(
             input_gold_per_1k = input_gold_value / employment_size
         if output_gold_value is not None:
             output_gold_per_1k = output_gold_value / employment_size
-        if method.output is not None and not method.inputs:
+        if method.output is not None and global_config.is_base_method(method.inputs):
             base_output_per_1k = method.output / employment_size
 
     amortization_months = None
@@ -1759,8 +1767,11 @@ def _rule_violations(
     building_pop_type: str | None,
 ) -> list[RuleDiagnostic]:
     violations: list[RuleDiagnostic] = []
+    # base methods (no inputs, or only base_method_input_goods) are judged by their base output, not by margin or
+    # throughput
+    base_method = global_config.is_base_method(method.inputs)
     profit_percent = values["profit_percent"]
-    if profit_percent is not None:
+    if profit_percent is not None and not base_method:
         if profit_percent < global_config.profit_percent_min:
             violations.append(
                 RuleDiagnostic(
@@ -1797,7 +1808,7 @@ def _rule_violations(
                 )
             )
 
-    if method.inputs and building_pop_type in global_config.throughput_gold_per_1k:
+    if not base_method and building_pop_type in global_config.throughput_gold_per_1k:
         target = _throughput_target(global_config, building_pop_type, global_unlock_age)
         tolerance = global_config.throughput_tolerance
         for rule, metric in (

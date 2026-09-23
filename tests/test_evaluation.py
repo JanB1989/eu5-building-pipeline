@@ -535,6 +535,42 @@ building:
     assert method.violations == ("base_output_per_1k=0.5 above max 0.15",)
 
 
+def test_base_method_input_goods_keep_a_method_a_base_method(tmp_path: Path) -> None:
+    blueprint = tmp_path / "test_building.yml"
+    _write_blueprint(
+        blueprint,
+        """
+version: 2
+tag: test
+building:
+  key: test_building
+  body: |
+    employment_size = 2
+    pop_type = laborers
+    unique_production_methods = {
+      pp_test_method = {
+        labour = 0.04
+        produced = grain
+        output = 0.2
+      }
+    }
+""",
+    )
+
+    as_worked = evaluate_template_file(blueprint, price_by_good={"grain": 1.0, "labour": 1.0}).methods[0]
+    as_base = evaluate_template_file(
+        blueprint,
+        price_by_good={"grain": 1.0, "labour": 1.0},
+        global_config={"base_method_input_goods": ["labour"]},
+    ).methods[0]
+
+    assert as_worked.base_output_per_1k is None
+    assert any(v.startswith("profit_percent=4 above max") for v in as_worked.violations)
+    assert as_base.base_output_per_1k == 0.1
+    assert as_base.profit_percent == 4  # still reported, not judged
+    assert as_base.violations == ()
+
+
 def test_category_modifier_evaluation_reports_infrastructure_modifier_ratios(tmp_path: Path) -> None:
     blueprint = tmp_path / "test_building.yml"
     _write_blueprint(
