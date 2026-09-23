@@ -7,6 +7,9 @@ from typing import Any
 
 import yaml
 
+# libyaml loads the same data as the pure-Python loader, several times faster.
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 class TemplateError(ValueError):
     """Raised when a building template is missing required data."""
@@ -68,7 +71,7 @@ SAFE_TAG = re.compile(r"^[a-z0-9_]+$")
 
 def load_template(path: Path) -> BuildingTemplate:
     with path.open("r", encoding="utf-8") as stream:
-        raw = yaml.safe_load(stream)
+        raw = yaml.load(stream, Loader=_YAML_LOADER)
     if not isinstance(raw, dict):
         raise TemplateError("Template root must be a mapping.")
 
